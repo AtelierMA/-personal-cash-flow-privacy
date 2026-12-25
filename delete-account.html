@@ -7,6 +7,10 @@
 <style>
 body { max-width: 720px; margin: 0 auto; padding: 24px 16px 64px; font: 16px/1.6 system-ui, sans-serif; color: #0f172a; background: #fff; }
 h1 { line-height: 1.25; } h2 { margin-top: 2em; font-size: 1.2em; } a { color: #047857; }
+form { border: 1px solid #cbd5e1; border-radius: 12px; padding: 16px; margin: 1em 0; } [hidden] { display: none; }
+label { display: block; font-weight: 600; } input { box-sizing: border-box; width: 100%; padding: 12px; margin: 6px 0 12px; font: inherit; border: 1px solid #64748b; border-radius: 8px; }
+button { width: 100%; min-height: 48px; margin-bottom: 8px; font: inherit; font-weight: 600; color: #fff; background: #047857; border: 0; border-radius: 8px; cursor: pointer; }
+button.danger { background: #b91c1c; } button.plain { color: #0f172a; background: #e2e8f0; } button:disabled { opacity: .5; }
 </style>
 </head>
 <body>
@@ -21,7 +25,17 @@ h1 { line-height: 1.25; } h2 { margin-top: 2em; font-size: 1.2em; } a { color: #
 </ol>
 
 <h2>Without the app</h2>
-<p>Send an email to <strong><a href="mailto:Ma99787899@gmail.com">Ma99787899@gmail.com</a></strong> from the address you use in the app, with the subject "Delete my account". We may ask you to confirm that the account is yours. We will delete it within 30 days.</p>
+<p>Delete your account here. We send a code to your email address to check that the account is yours.</p>
+<form id="ask"><label for="email">Email address of your account</label>
+<input id="email" type="email" autocomplete="email" required>
+<button>Send me a code</button></form>
+<form id="check" hidden><label for="code">Code from the email</label>
+<input id="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9 ]{6,12}" required>
+<button>Continue</button><button type="button" class="plain" id="again">Use another address</button></form>
+<form id="confirm" hidden><p>Delete the account <strong id="who"></strong> and all its data? This cannot be undone.</p>
+<button class="danger">Delete my account</button><button type="button" class="plain" id="cancel">Cancel</button></form>
+<p id="status" role="status"></p>
+<p>If this does not work, send an email to <strong><a href="mailto:ateliermalcc.support@gmail.com">ateliermalcc.support@gmail.com</a></strong> from the address you use in the app, with the subject "Delete my account". We may ask you to confirm that the account is yours. We will delete it within 30 days.</p>
 
 <h2>What is deleted</h2>
 <p>Your name, email address, sign-in, all financial records, people you added, settings, receipts, and messages you sent from Customer Support in the app.</p>
@@ -33,8 +47,83 @@ h1 { line-height: 1.25; } h2 { margin-top: 2em; font-size: 1.2em; } a { color: #
 <li>Copies in our own encrypted backups, if any, for about 60 days.</li>
 <li>Emails we already sent you, such as email verification, password reset, the confirmation of the deletion and replies to your messages. We delete our copies within 60 days.</li>
 <li>The reason you typed in the app. We keep it for about 12 months without your name, email address or user ID, to improve the app.</li>
-<li>If you ask by email, data on your phone. Uninstall the app to remove it.</li>
+<li>If you do not use the app to delete the account, data on your phone. Uninstall the app to remove it.</li>
 </ul>
 <p>See also the <a href="privacy-policy.html">privacy policy</a>.</p>
+<script>
+// The key is public: it is also in the app. Every request is made with the sign-in of the user.
+const URL_ = 'https://wlfsfxduabsxvxxsrhnx.supabase.co', KEY = 'sb_publishable_blgBROzTiAX4g3heeNT7pw_FGf8qfxc';
+const $ = (id) => document.getElementById(id);
+const say = (text) => { $('status').textContent = text; };
+const show = (id) => ['ask', 'check', 'confirm'].forEach((f) => { $(f).hidden = f !== id; });
+let session = null, email = '';
+
+async function call(path, body, method = 'POST') {
+  const headers = { apikey: KEY, 'Content-Type': 'application/json' };
+  if (session) headers.Authorization = 'Bearer ' + session.access_token;
+  const res = await fetch(URL_ + path, { method, headers, body: JSON.stringify(body), signal: AbortSignal.timeout(25000) });
+  return { ok: res.ok, status: res.status, data: await res.json().catch(() => null) };
+}
+
+function on(form, action) {
+  $(form).addEventListener('submit', async (event) => {
+    event.preventDefault();
+    const buttons = document.querySelectorAll('button');
+    buttons.forEach((b) => { b.disabled = true; });
+    say('Please wait...');
+    try { await action(); } catch { say('No connection to the server. Check your internet and try again.'); }
+    buttons.forEach((b) => { b.disabled = false; });
+  });
+}
+
+on('ask', async () => {
+  email = $('email').value.trim();
+  const res = await call('/auth/v1/otp', { email, create_user: false });
+  if (res.status === 429) return say('Too many requests. Wait a few minutes and try again.');
+  if (res.status >= 500) return say('The code could not be sent. Try again later, or send us an email.');
+  show('check');
+  // The same text for an unknown address, so that nobody can find out who has an account.
+  say('If this address has an account, a code is on its way. Look in Spam too.');
+});
+
+on('check', async () => {
+  const res = await call('/auth/v1/verify', { type: 'email', email, token: $('code').value.replace(/ /g, '') });
+  if (!res.ok || !res.data?.access_token) return say('This code is wrong or too old.');
+  session = res.data;
+  $('who').textContent = session.user.email;
+  show('confirm');
+  say('');
+});
+
+on('confirm', async () => {
+  const id = session.user.id;
+  // Receipt files first: they cannot be reached once the account is gone.
+  for (;;) {
+    const list = await call('/storage/v1/object/list/receipts', { prefix: id, limit: 100, offset: 0 });
+    if (!list.ok) return say('Your account could not be deleted. Try again.');
+    if (!list.data.length) break;
+    const gone = await call('/storage/v1/object/receipts', { prefixes: list.data.map((f) => id + '/' + f.name) }, 'DELETE');
+    if (!gone.ok || !gone.data?.length) return say('Your account could not be deleted. Try again.');
+  }
+  let res = await call('/functions/v1/delete-account', { reason: null, language: 'en' }).catch(() => null);
+  const emailed = res?.data?.emailed === true;
+  if (res?.data?.deleted !== true) {
+    res = await call('/rest/v1/rpc/delete_user_account', { p_user_id: id, p_reason: null });
+    if (!res.ok) return say('Your account could not be deleted. Try again.');
+  }
+  session = null;
+  show('');
+  say('Your account and data are deleted. Thank you for using Personal Cash Flow.' + (emailed ? ' We also sent you an email.' : ''));
+});
+
+$('again').onclick = () => { show('ask'); say(''); };
+$('cancel').onclick = () => {
+  call('/auth/v1/logout?scope=local', {}).catch(() => {});
+  session = null;
+  $('code').value = '';
+  show('ask');
+  say('Nothing was deleted.');
+};
+</script>
 </body>
 </html>
